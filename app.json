@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "Unwind",
+    "slug": "unwind",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "unwind",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F6F4EF",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.eaghjayev.unwind",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.eaghjayev.unwind",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFE0E9",
+        "foregroundImage": "./assets/images/splash-icon.png"
+      }
+    },
+    "web": {
+      "output": "single",
+      "favicon": "./assets/images/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFE0E9",
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 140
+        }
+      ],
+      "expo-audio"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

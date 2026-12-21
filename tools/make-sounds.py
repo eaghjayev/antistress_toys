@@ -1,0 +1,222 @@
+"""Render Unwind's sound effects to small WAV files in assets/sounds.
+
+The web version synthesized these live with Web Audio. These are the same recipes
+(oscillators with pitch sweeps, filtered noise, short envelopes), rendered offline.
+
+Run:  python3 tools/make-sounds.py
+Needs numpy and scipy.
+"""
+import os
+import wave
+import numpy as np
+from scipy.signal import lfilter
+
+SR = 22050
+OUT = os.path.join(os.path.dirname(__file__), '..', 'assets', 'sounds')
+rng = np.random.default_rng(7)
+
+
+def env(n, peak, attack=0.004):
+    """Fast attack, exponential fall to silence (like the web env())."""
+    t = np.arange(n) / SR
+    dur = n / SR
+    a = max(1, int(attack * SR))
+    g = peak * (1e-4 / peak) ** (np.clip(t - attack, 0, None) / max(1e-3, dur - attack))
+    g[:a] = np.linspace(1e-4, peak, a)
+    return g
+
+
+def tone(kind, f0, f1, dur, peak, delay=0.0):
+    n = int((dur + 0.05) * SR)
+    t = np.arange(n) / SR
+    f = f0 * (f1 / f0) ** np.clip(t / dur, 0, 1) if f1 else np.full(n, float(f0))
+    ph = 2 * np.pi * np.cumsum(f) / SR
+    if kind == 'sine':
+        w = np.sin(ph)
+    elif kind == 'square':
+        w = np.sign(np.sin(ph)) * 0.6
+    elif kind == 'sawtooth':
+        w = 2 * ((ph / (2 * np.pi)) % 1) - 1
+    else:  # triangle
+        w = 2 * np.abs(2 * ((ph / (2 * np.pi)) % 1) - 1) - 1
+    out = w * env(n, peak)
+    return np.concatenate([np.zeros(int(delay * SR)), out])
+
+
+def biquad(x, kind, f, q):
+    """Time-varying RBJ biquad. f is an array of cutoff frequencies (Hz)."""
+    y = np.zeros_like(x)
+    blk = 64
+    zi = np.zeros(2)
+    for s in range(0, len(x), blk):
+        fc = float(np.clip(f[min(s, len(f) - 1)], 20, SR * 0.45))
+        w0 = 2 * np.pi * fc / SR
+        al = np.sin(w0) / (2 * q)
+        c = np.cos(w0)
+        if kind == 'lowpass':
+            b = [(1 - c) / 2, 1 - c, (1 - c) / 2]
+        elif kind == 'highpass':
+            b = [(1 + c) / 2, -(1 + c), (1 + c) / 2]
+        else:  # bandpass (constant peak gain)
+            b = [al, 0, -al]
+        a = [1 + al, -2 * c, 1 - al]
+        b = np.array(b) / a[0]
+        a = np.array(a) / a[0]
+        seg, zi = lfilter(b, a, x[s:s + blk], zi=zi)
+        y[s:s + blk] = seg
+    return y
+
+
+def noise(dur, peak, kind, f0, f1=None, q=1.0, delay=0.0):
+    n = int((dur + 0.05) * SR)
+    t = np.arange(n) / SR
+    f = f0 * (f1 / f0) ** np.clip(t / dur, 0, 1) if f1 else np.full(n, float(f0))
+    x = biquad(rng.uniform(-1, 1, n), kind, f, q)
+    x /= max(1e-6, np.max(np.abs(x))) / 0.9
+    out = x * env(n, peak, 0.003)
+    return np.concatenate([np.zeros(int(delay * SR)), out])
+
+
+def mix(*parts):
+    n = max(len(p) for p in parts)
+    out = np.zeros(n)
+    for p in parts:
+        out[:len(p)] += p
+    return out
+
+
+def save(name, x, norm=None):
+    x = np.asarray(x, dtype=float)
+    if norm:
+        x = x / max(1e-6, np.max(np.abs(x))) * norm
+    x = np.clip(x, -1, 1)
+    # trim trailing silence
+    nz = np.nonzero(np.abs(x) > 1e-3)[0]
+    if len(nz):
+        x = x[:min(len(x), nz[-1] + int(0.02 * SR))]
+    data = (x * 32767).astype('<i2').tobytes()
+    with wave.open(os.path.join(OUT, name + '.wav'), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(data)
+
+
+def save_loop(name, x, fade=0.25):
+    """Make a seamless loop by crossfading the tail into the head."""
+    f = int(fade * SR)
+    x = np.asarray(x, dtype=float)
+    head, body, tail = x[:f], x[f:-f], x[-f:]
+    k = np.linspace(0, 1, f)
+    start = tail * (1 - k) + head * k
+    y = np.concatenate([start, body])
+    y = np.clip(y, -1, 1)
+    with wave.open(os.path.join(OUT, name + '.wav'), 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((y * 32767).astype('<i2').tobytes())
+
+
+os.makedirs(OUT, exist_ok=True)
+
+# ---- shared ----
+for i in range(8):
+    p = 1 + i * 0.07
+    save(f'pop{i}', mix(tone('sine', 620 * p, 170 * p, 0.09, 0.5), noise(0.02, 0.22, 'bandpass', 2600 * p, None, 1.5)))
+for i, r in enumerate([0.85, 1.0, 1.15]):
+    save(f'snap{i}', mix(noise(0.05, 0.6, 'highpass', 1700 * r, None, 0.7), tone('sine', 190 * r, 70, 0.06, 0.3)))
+save('click', mix(noise(0.012, 0.55, 'bandpass', 3400, None, 2), tone('square', 1500, 900, 0.015, 0.06), noise(0.01, 0.3, 'bandpass', 2300, None, 2, 0.035)))
+save('squish', noise(0.24, 0.47, 'lowpass', 280, 1300, 5))
+for name, a in [('boing_soft', 0.3), ('boing', 0.6), ('boing_big', 1.0)]:
+    n = int(0.48 * SR)
+    t = np.arange(n) / SR
+    f = (170 + 130 * a) * (105 / (170 + 130 * a)) ** np.clip(t / 0.38, 0, 1) + 28 * a * np.sin(2 * np.pi * 13 * t)
+    save(name, np.sin(2 * np.pi * np.cumsum(f) / SR) * env(n, 0.06 + 0.24 * a, 0.01))
+save('creak', tone('sawtooth', 95, 55, 0.14, 0.05), norm=0.35)
+save('plop', mix(tone('sine', 420, 140, 0.12, 0.35), noise(0.06, 0.3, 'lowpass', 900, 300, 2)))
+
+# chimes and little tunes
+for name, f in [('bell_g4', 392.0), ('bell_c5', 523.25), ('bell_e4', 329.63), ('bell_a4', 440.0)]:
+    save(name, mix(tone('sine', f, None, 1.4, 0.15)), norm=0.5)
+save('arp', mix(*[tone('sine', f, None, 0.6, 0.14, i * 0.18) for i, f in enumerate([523.25, 659.25, 783.99])]), norm=0.55)
+save('arp_fast', mix(*[tone('sine', f, None, 0.3, 0.16, i * 0.1) for i, f in enumerate([523.25, 659.25, 783.99])]), norm=0.55)
+save('gone', mix(*[tone('sine', f, None, 1.1, 0.1, i * 0.28) for i, f in enumerate([523.25, 659.25, 783.99])]), norm=0.45)
+save('win', mix(*[tone('sine', f, None, 0.35, 0.18, i * 0.12) for i, f in enumerate([523.25, 659.25, 783.99, 1046.5])]), norm=0.6)
+save('gold', mix(*[tone('sine', f, None, 0.25, 0.14, i * 0.06) for i, f in enumerate([988, 1319, 1568])]), norm=0.5)
+save('unlock', mix(tone('sine', 523, None, 0.3, 0.16), tone('sine', 784, None, 0.3, 0.16, 0.12)), norm=0.5)
+save('beep', tone('sine', 660, None, 0.12, 0.2), norm=0.45)
+save('go', tone('sine', 990, None, 0.2, 0.25), norm=0.5)
+
+# click board
+save('rocker', mix(noise(0.02, 0.6, 'bandpass', 1200, None, 2), tone('sine', 120, 70, 0.05, 0.3)))
+save('keydown', mix(noise(0.018, 0.7, 'bandpass', 2600, None, 3), tone('triangle', 240, 140, 0.03, 0.25)))
+save('keyup', noise(0.012, 0.35, 'bandpass', 3400, None, 3))
+save('bigbtn', mix(tone('square', 140, 60, 0.07, 0.12), noise(0.03, 0.5, 'lowpass', 900, None, 1)))
+save('tick', noise(0.008, 0.5, 'bandpass', 4200, None, 4))
+save('thunk', tone('sine', 110, 60, 0.08, 0.35))
+
+# ---- worry shredder ----
+n = int(3.0 * SR)
+t = np.arange(n) / SR
+motor = biquad(rng.uniform(-1, 1, n), 'bandpass', np.full(n, 900.0), 0.7)
+motor = motor / np.max(np.abs(motor)) * 0.5 + 0.12 * (2 * ((72 * t) % 1) - 1)
+save_loop('motor', motor * 0.8)
+for i in range(3):
+    save(f'crunch{i}', noise(0.02, 0.4, 'highpass', 2200 + i * 600, None, 1))
+save('stall', noise(0.14, 0.5, 'lowpass', 480, None, 1.2))
+save('grab', noise(0.09, 0.55, 'bandpass', 1300, None, 1.4))
+save('rustle', noise(0.05, 0.25, 'highpass', 3500, None, 1))
+save('clunk', tone('sine', 110, 55, 0.3, 0.4))
+fire = biquad(rng.uniform(-1, 1, int(4 * SR)), 'lowpass', np.full(int(4 * SR), 520.0), 0.7)
+fire = fire / np.max(np.abs(fire)) * 0.55
+for k in range(70):  # crackles baked into the bed
+    s = int(rng.uniform(0, 3.9) * SR)
+    c = noise(0.01 + rng.uniform() * 0.02, 0.25 + rng.uniform() * 0.35, 'highpass', 1800 + rng.uniform() * 2500, None, 1)
+    fire[s:s + len(c)] += c[:len(fire) - s]
+save_loop('fire', fire * 0.85)
+save('strike', mix(noise(0.16, 0.6, 'highpass', 3200, None, 1.2), noise(0.45, 0.3, 'bandpass', 700, 1600, 1)))
+save('ignite', noise(0.6, 0.6, 'lowpass', 250, 900, 1))
+for i in range(3):
+    save(f'crinkle{i}', noise(0.02 + i * 0.008, 0.45, 'highpass', 2500 + i * 1200, None, 1))
+save('crumple', noise(0.12, 0.55, 'highpass', 2000, None, 1))
+save('unfold', noise(0.3, 0.12, 'highpass', 4500, None, 1))
+save('whoosh', noise(0.35, 0.35, 'bandpass', 500, 2200, 1.2))
+save('tink', mix(tone('triangle', 1300, 1150, 0.25, 0.2), noise(0.04, 0.35, 'bandpass', 2600, None, 2)))
+save('thud', mix(tone('sine', 140, 60, 0.18, 0.5), noise(0.08, 0.45, 'lowpass', 700, None, 1)))
+
+# ---- beat the boss ----
+save('slap', mix(noise(0.07, 0.9, 'highpass', 1100, None, 0.7), tone('sine', 150, 60, 0.09, 0.45)))
+save('squeak', mix(tone('sawtooth', 650, 1400, 0.09, 0.12), tone('sawtooth', 1400, 520, 0.32, 0.1, 0.09)), norm=0.5)
+save('splat', mix(noise(0.28, 0.75, 'lowpass', 1000, 180, 1), tone('sine', 120, 45, 0.16, 0.4)))
+save('splash', mix(noise(0.4, 0.5, 'bandpass', 1900, 450, 0.8), *[tone('sine', 900 + rng.uniform() * 700, 1800, 0.05, 0.06, 0.08 + i * 0.07) for i in range(4)]))
+save('bonk', mix(tone('triangle', 280, 110, 0.14, 0.6), noise(0.04, 0.5, 'bandpass', 900, None, 2)))
+save('swish', noise(0.16, 0.3, 'bandpass', 500, 2600, 1.2))
+save('oof', tone('sine', 190, 85, 0.16, 0.4))
+
+# ---- spinner hum (pitch follows playback rate) ----
+n = int(2.0 * SR)
+t = np.arange(n) / SR
+hum = 2 * ((60 * t) % 1) - 1 + 0.8 * (2 * np.abs(2 * ((120 * t) % 1) - 1) - 1)
+hum = biquad(hum, 'lowpass', np.full(n, 700.0), 0.7)
+save_loop('hum', hum / np.max(np.abs(hum)) * 0.6, fade=0.05)
+
+# ---- breathe ambience ----
+n = int(8 * SR)
+rain = biquad(rng.uniform(-1, 1, n), 'bandpass', np.full(n, 1400.0), 0.5)
+rain = rain / np.max(np.abs(rain)) * 0.35
+for k in range(int(8 / 0.07 * 0.6)):
+    s = int(rng.uniform(0, 7.9) * SR)
+    d = tone('sine', 1800 + rng.uniform() * 2400, 600, 0.03, 0.02 + rng.uniform() * 0.03)
+    rain[s:s + len(d)] += d[:n - s]
+save_loop('rain', rain, fade=0.5)
+period = 11.0
+n = int(period * SR)
+t = np.arange(n) / SR
+lfo = np.sin(2 * np.pi * t / period)
+src = rng.uniform(-1, 1, n)
+ocean = biquad(src, 'lowpass', 600 + 350 * lfo, 0.7)
+ocean = ocean / np.max(np.abs(ocean)) * (0.3 + 0.25 * lfo)
+save_loop('ocean', ocean, fade=0.6)
+
+print('wrote', len(os.listdir(OUT)), 'sounds to', os.path.abspath(OUT))
