@@ -10,6 +10,9 @@ export type { SkCanvas, SkFont, SkImage };
 
 const colors = new Map<string, SkColor>();
 export function col(c: string): SkColor {
+  // On iOS, Skia throws "Value is undefined, expected an object" for a missing colour,
+  // which would crash the whole screen. Fall back to magenta so a slip shows up visibly instead.
+  if (typeof c !== 'string' || !c) { if (__DEV__) console.warn('draw.col: missing colour'); c = '#FF00FF'; }
   let v = colors.get(c);
   if (!v) { v = Skia.Color(c); colors.set(c, v); }
   return v;

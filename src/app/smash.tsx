@@ -15,6 +15,7 @@ import { font, ink, muted, shadow } from '../theme';
 
 const NUNITO = require('../../assets/fonts/Nunito_900Black.ttf');
 const BG = '#EFE7DD';
+const BRICKS = ['#C46A4E', '#B85F45', '#CC7558', '#B05A40', '#C2684B'];
 
 type Kind = 'plate' | 'glass' | 'mug' | 'vase' | 'bottle' | 'printer';
 type Item = { id: Kind; name: string; colors: string[]; alpha: number; glassy: boolean; count: number; size: [number, number]; sounds: SoundName[]; word: string[] };
@@ -124,8 +125,8 @@ export default function Smash() {
     for (let r = 0; r * bh < base; r++) {
       const off = r % 2 ? bw / 2 : 0;
       for (let x = -bw + off; x < W + bw; x += bw) {
-        const shadeN = ((r * 7 + Math.round(x / bw) * 13) % 5) / 5;
-        roundRect(c, x + 2, r * bh + 2, bw - 4, bh - 4, 3, fill(['#C46A4E', '#B85F45', '#CC7558', '#B05A40', '#C2684B'][Math.floor(shadeN * 5)]));
+        const k = (((r * 7 + Math.round(x / bw) * 13) % 5) + 5) % 5; // never negative, even for bricks left of the screen
+        roundRect(c, x + 2, r * bh + 2, bw - 4, bh - 4, 3, fill(BRICKS[k]));
       }
     }
     c.drawRect(Skia.XYWHRect(0, 0, W, base), shaded(linear(0, 0, 0, base, ['#00000000', '#00000033'])));
