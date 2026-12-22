@@ -28,6 +28,7 @@ export default function RootLayout() {
           <Stack.Screen name="boss" options={{ gestureEnabled: false }} />
           <Stack.Screen name="squishy" options={{ gestureEnabled: false }} />
           <Stack.Screen name="spin" options={{ gestureEnabled: false }} />
+          <Stack.Screen name="smash" options={{ gestureEnabled: false }} />
         </Stack>
       </SafeAreaProvider>
     </GestureHandlerRootView>

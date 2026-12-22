@@ -12,6 +12,7 @@ type Card = { href: Href; art: ToyArt; title: string; text: string; bg: string; 
 
 const CARDS: Card[] = [
   { href: '/boss', art: 'boss', title: 'Beat the boss', text: 'Four animated cartoon bosses. Slap, pie, bonk.', bg: '#DDE3EE', wide: true },
+  { href: '/smash', art: 'smash', title: 'Smash room', text: 'Throw plates, glasses and an old printer at a brick wall.', bg: '#F3DED3', wide: true },
   { href: '/shred', art: 'shred', title: 'Worry shredder', text: "Write what's bugging you, then shred, burn or crumple it. Nothing is saved.", bg: '#E3E7F0', wide: true },
   { href: '/pop', art: 'pop', title: 'Pop-it', text: 'Five shapes, a real flip and a race mode.', bg: '#FFE0E9' },
   { href: '/spin', art: 'spin', title: 'Spinner', text: 'Flick it. Unlock metal, glow and rainbow.', bg: '#DCE6FF' },

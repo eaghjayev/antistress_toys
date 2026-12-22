@@ -6,6 +6,7 @@ calming toys. Everything is drawn natively with Skia, with real haptics and soun
 | Toy | What it does |
 | --- | --- |
 | **Beat the boss** | Four animated cartoon bosses. Slap, rubber chicken, pie, water balloon, foam bat, ball. Swipe to slap, hold and drag to stretch. They talk back (device speech). |
+| **Smash room** | Throw plates, glasses, mugs, vases, bottles and an old printer at a brick wall. Shards fall with physics and pile up until you sweep. Combos for quick throws. |
 | **Worry shredder** | Write a worry, then shred it (strips pile up in the bin), burn it (strike a match), or crumple and toss it. Nothing you write is stored. |
 | **Pop-it** | Five shapes, a shape of the day, a real two-sided flip and a timed pop race. |
 | **Spinner** | Drag and flick. Metal, glow and rainbow skins unlock with total spins. Top five spins kept. |

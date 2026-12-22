@@ -1,7 +1,7 @@
 // Line icons and the home-screen toy artwork, ported from the web version's inline SVGs.
 import Svg, { Circle, Ellipse, G, Line, Path, Rect } from 'react-native-svg';
 
-export type IconName = 'back' | 'stop' | 'timer' | 'refresh' | 'lock' | 'star' | 'soundOn' | 'soundOff' | 'hapOn' | 'hapOff' | 'people' | 'wipe';
+export type IconName = 'back' | 'stop' | 'timer' | 'refresh' | 'lock' | 'star' | 'soundOn' | 'soundOff' | 'hapOn' | 'hapOff' | 'people' | 'wipe' | 'broom';
 
 export function Icon({ name, size = 20, color = '#1E2233' }: { name: IconName; size?: number; color?: string }) {
   const s = { stroke: color, strokeWidth: 2.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, fill: 'none' };
@@ -26,12 +26,13 @@ export function Icon({ name, size = 20, color = '#1E2233' }: { name: IconName; s
         </G>
       )}
       {name === 'people' && <G {...s}><Circle cx={9} cy={8} r={3.5} /><Path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6" /><Circle cx={17} cy={9} r={2.5} /><Path d="M16 14c3 0 5 2 5 5" /></G>}
+      {name === 'broom' && <G {...s}><Path d="M15 3l-4 9" /><Path d="M6 12h10l2 9H4z" /><Path d="M8 15l-1 6M11.5 15v6M15 15l1 6" /></G>}
       {name === 'wipe' && <G {...s}><Path d="M4 20h16" /><Path d="M7 16l9-9 3 3-9 9H7z" /></G>}
     </Svg>
   );
 }
 
-export type ToyArt = 'boss' | 'shred' | 'pop' | 'spin' | 'wrap' | 'board' | 'breathe' | 'squishy';
+export type ToyArt = 'boss' | 'smash' | 'shred' | 'pop' | 'spin' | 'wrap' | 'board' | 'breathe' | 'squishy';
 
 export function ToyIcon({ kind }: { kind: ToyArt }) {
   switch (kind) {
@@ -44,6 +45,16 @@ export function ToyIcon({ kind }: { kind: ToyArt }) {
           <Path d="M21 27q4-2 8 0" stroke="#8B3A3A" strokeWidth={2} fill="none" strokeLinecap="round" />
           <Path d="M8 50c1-9 8-13 17-13s16 4 17 13z" fill="#2D3A5C" />
           <Path d="M22 37h6l-1 3 2 10h-8l2-10z" fill="#C8323C" />
+        </Svg>
+      );
+    case 'smash':
+      return (
+        <Svg width={48} height={48} viewBox="0 0 48 48">
+          <Rect x={2} y={4} width={44} height={26} rx={3} fill="#C46A4E" />
+          <Path d="M2 13h44M2 22h44M14 4v9M30 4v9M22 13v9M38 13v9M8 22v8M30 22v8" stroke="#E9D3C6" strokeWidth={1.6} />
+          <Path d="M24 17l-4-5M24 17l6-4M24 17l1 6M24 17l-7 2" stroke="#2A1A14" strokeWidth={1.8} strokeLinecap="round" />
+          <Path d="M8 40l5-4 4 3-3 5zM22 42l4-6 5 2-2 6zM34 39l6-3 2 5-5 3z" fill="#fff" stroke="#8A93AE" strokeWidth={1} />
+          <Path d="M2 46h44" stroke="#8B6B4E" strokeWidth={3} />
         </Svg>
       );
     case 'shred':
