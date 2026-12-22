@@ -124,6 +124,9 @@ def save_loop(name, x, fade=0.25):
 
 
 os.makedirs(OUT, exist_ok=True)
+for f in os.listdir(OUT):  # start clean so removed sounds don't linger
+    if f.endswith('.wav'):
+        os.remove(os.path.join(OUT, f))
 
 # ---- shared ----
 for i in range(8):
@@ -264,81 +267,213 @@ for i in range(6):
 for i in range(4):
     bubble_pop(50 + i, small=True)
 
-# ---- smash room (44.1 kHz): an impact crash, then a cascade of shards hitting the floor ----
+# ---- smash room (44.1 kHz) ----
+# Modelled on how real things break: every fragment rings at its own pitch (set by its
+# size and material) and bounces several times with shorter and shorter gaps, which is
+# what makes a real rattle. The break itself is a dense spray of tiny cracks. A small-room
+# echo goes on top. Timings roughly match when shards land on screen.
+from scipy.signal import fftconvolve
+
+SR44 = 44100
+MAT = {  # mode ratios, decay of the lowest mode (s), bounce restitution
+    'glass': ([1, 2.76, 5.40, 8.93], (0.03, 0.12), 0.45),
+    'ceramic': ([1, 1.73, 2.33, 2.9], (0.008, 0.03), 0.35),
+    'plastic': ([1, 2.1, 3.7], (0.004, 0.012), 0.25),
+    'metal': ([1, 2.76, 5.40], (0.08, 0.25), 0.5),
+}
+
+
 def write44(name, x, peak=0.95):
     x = np.asarray(x, dtype=float)
     x = x / max(1e-6, np.max(np.abs(x))) * peak
     with wave.open(os.path.join(OUT, name + '.wav'), 'wb') as w:
         w.setnchannels(1)
         w.setsampwidth(2)
-        w.setframerate(44100)
+        w.setframerate(SR44)
         w.writeframes((np.clip(x, -1, 1) * 32767).astype('<i2').tobytes())
 
 
-def ping(n, s0, f, tau, a, sr=44100):
-    """A damped sine (one shard or one clink) starting at sample s0."""
-    out = np.zeros(n)
-    if s0 >= n:
-        return out
-    k = np.arange(n - s0) / sr
-    out[s0:] = a * np.sin(2 * np.pi * f * k + np.random.uniform(0, 6.28)) * np.exp(-k / tau)
-    return out
+def modal(out, t0, f0, mat, amp, decay=None, rng=np.random):
+    """One hit on a small object: a few inharmonic modes, higher ones dying faster."""
+    ratios, (d0, d1), _ = MAT[mat]
+    tau = decay if decay else rng.uniform(d0, d1)
+    s0 = int(t0 * SR44)
+    if s0 >= len(out) or amp < 1e-4:
+        return
+    m = min(len(out) - s0, int(tau * 6 * SR44) + 64)
+    k = np.arange(m) / SR44
+    y = np.zeros(m)
+    for i, r in enumerate(ratios):
+        f = f0 * r * rng.uniform(0.97, 1.03)
+        if f > SR44 * 0.45:
+            continue
+        y += (1 / r ** 0.6) * np.sin(2 * np.pi * f * k + rng.uniform(0, 6.28)) * np.exp(-k / (tau / r ** 0.7))
+    y[:2] += rng.uniform(-1, 1, 2) * 0.6  # the contact click
+    out[s0:s0 + m] += amp * y
 
 
-def smash(seed, kind):
-    np.random.seed(seed)
-    sr = 44100
-    dur = {'ceramic': 0.9, 'glass': 1.1, 'plastic': 0.7, 'printer': 1.2}[kind]
-    n = int(dur * sr)
-    t = np.arange(n) / sr
-    hp = butter(2, (2500 if kind == 'glass' else 1200) / (sr / 2), 'highpass')
-    bp = butter(2, [700 / (sr / 2), 3000 / (sr / 2)], 'bandpass')
-    lp = butter(2, 900 / (sr / 2), 'lowpass')
-    wn = np.random.uniform(-1, 1, n)
-    crack = lfilter(*hp, wn) * np.exp(-t / (0.006 if kind != 'plastic' else 0.01))
-    body = lfilter(*bp, wn) * np.exp(-t / 0.045)
-    thump = np.sin(2 * np.pi * np.cumsum(170 * (60 / 170) ** np.clip(t / 0.12, 0, 1)) / sr) * np.exp(-t / 0.06)
-    x = 1.0 * crack / np.max(np.abs(crack)) + 0.6 * body / np.max(np.abs(body)) + (0.5 if kind in ('plastic', 'printer') else 0.35) * thump
-    # shard cascade: clinks, dense at first and thinning out
-    count = {'ceramic': 55, 'glass': 90, 'plastic': 30, 'printer': 45}[kind]
+def bounces(out, t0, mat, f0, energy, rng):
+    """A fragment landing and bouncing: gaps and loudness shrink with each bounce."""
+    e = MAT[mat][2]
+    dt = rng.uniform(0.03, 0.09) * (0.5 + energy)
+    t, a = t0, energy
+    for _ in range(9):
+        modal(out, t, f0 * rng.uniform(0.98, 1.02), mat, a, rng=rng)
+        a *= e * rng.uniform(0.75, 1.15)
+        dt *= e * rng.uniform(0.85, 1.1)
+        t += dt
+        if a < 0.01 or dt < 0.003:
+            break
+    for _ in range(rng.integers(1, 4)):  # settling ticks as it slides to a stop
+        modal(out, t + rng.uniform(0.01, 0.08), f0 * 1.1, mat, a * 0.5, rng=rng)
+
+
+def spray(out, mat, count, span, lo, hi, amp, rng):
+    """The break itself: hundreds of micro-cracks in the first few tens of ms."""
     for _ in range(count):
-        tt = min(dur - 0.05, np.random.exponential(0.16 if kind != 'glass' else 0.22) + 0.015)
-        if kind == 'glass':
-            f, tau = np.random.uniform(3000, 9000), np.random.uniform(0.004, 0.014)
-        elif kind == 'ceramic':
-            f, tau = np.random.uniform(1800, 5200), np.random.uniform(0.002, 0.006)
-        else:
-            f, tau = np.random.uniform(500, 1800), np.random.uniform(0.002, 0.005)
-        x += ping(n, int(tt * sr), f, tau, np.random.uniform(0.15, 0.6) * np.exp(-tt * 3))
-    if kind == 'printer':  # dying electronics: a buzz, sparks, a sheet of paper
-        buzz = np.sign(np.sin(2 * np.pi * 120 * t)) * 0.18 * np.exp(-t / 0.25) * (t > 0.05)
-        x += lfilter(*lp, buzz) * 2
-        for _ in range(25):
-            tt = np.random.uniform(0.05, 0.6)
-            x += lfilter(*hp, np.random.uniform(-1, 1, n)) * 0.25 * np.exp(-np.clip(t - tt, 0, None) / 0.003) * (t >= tt)
-        x += lfilter(*butter(2, [2000 / (sr / 2), 6000 / (sr / 2)], 'bandpass'), np.random.uniform(-1, 1, n)) * 0.12 * np.exp(-np.abs(t - 0.45) / 0.12)
-    write44('smash_' + kind + str(seed % 10), x)
+        tt = rng.exponential(span / 3)
+        modal(out, tt, rng.uniform(lo, hi), mat, amp * np.exp(-tt / span) * rng.uniform(0.3, 1), decay=rng.uniform(0.0015, 0.005), rng=rng)
 
 
-for i in range(3):
-    smash(i, 'ceramic')
-    smash(10 + i, 'glass')
+def room(x, rng, rt=0.4, wet=0.22):
+    n = int(rt * 1.2 * SR44)
+    t = np.arange(n) / SR44
+    ir = rng.normal(0, 1, n) * np.exp(-t * 6.9 / rt)
+    ir = lfilter(*butter(2, 5000 / (SR44 / 2), 'lowpass'), ir)
+    for d, a in [(0.007, 6), (0.013, 5), (0.019, 4), (0.027, 3), (0.034, 2.5), (0.043, 2)]:
+        ir[int(d * SR44)] += a
+    ir /= np.sqrt(np.sum(ir ** 2))
+    w = fftconvolve(x, ir)[:len(x)]
+    return x + wet * w * (np.max(np.abs(x)) / max(1e-6, np.max(np.abs(w))))
+
+
+def thud(out, f_start, f_end, dur, amp):
+    n = min(len(out), int(dur * 4 * SR44))
+    k = np.arange(n) / SR44
+    f = f_start * (f_end / f_start) ** np.clip(k / dur, 0, 1)
+    out[:n] += amp * np.sin(2 * np.pi * np.cumsum(f) / SR44) * np.exp(-k / dur)
+
+
+def noise_burst(out, t0, dur, lo, hi, amp, rng):
+    s0 = int(t0 * SR44)
+    n = min(len(out) - s0, int(dur * 5 * SR44))
+    if n <= 0:
+        return
+    k = np.arange(n) / SR44
+    b = butter(2, [lo / (SR44 / 2), min(0.99, hi / (SR44 / 2))], 'bandpass')
+    y = lfilter(*b, rng.uniform(-1, 1, n))
+    out[s0:s0 + n] += amp * y / max(1e-6, np.max(np.abs(y))) * np.exp(-k / dur)
+
+
+def smash_sound(name, kind, seed):
+    rng = np.random.default_rng(seed)
+    dur = {'ceramic': 1.5, 'glass': 1.7, 'printer': 1.6, 'phone': 1.5, 'tv': 2.2}[kind]
+    x = np.zeros(int(dur * SR44))
+    land = lambda: min(dur - 0.4, 0.2 + rng.gamma(2.2, 0.11))  # shards reach the floor spread out, mostly 0.3-0.7 s
+    mid = {'ceramic': 'ceramic', 'glass': 'glass', 'printer': 'plastic', 'phone': 'glass', 'tv': 'glass'}[kind]
+    for _ in range(16):  # pieces knocking into each other in the air
+        tt = rng.uniform(0.02, 0.32)
+        modal(x, tt, rng.uniform(2000, 7000) if mid == 'glass' else rng.uniform(1200, 4000), mid, 0.12 * rng.uniform(0.3, 1), rng=rng)
+    if kind == 'glass':
+        noise_burst(x, 0, 0.004, 2500, 16000, 1.0, rng)
+        modal(x, 0, rng.uniform(1300, 2400), 'glass', 0.5, decay=0.012, rng=rng)
+        spray(x, 'glass', 420, 0.05, 3500, 12000, 0.35, rng)
+        for _ in range(70):
+            bounces(x, land(), 'glass', rng.uniform(2500, 8000), rng.uniform(0.08, 0.35), rng)
+    elif kind == 'ceramic':
+        noise_burst(x, 0, 0.005, 1500, 9000, 1.0, rng)
+        thud(x, 260, 120, 0.03, 0.45)
+        modal(x, 0, rng.uniform(700, 1300), 'ceramic', 0.8, decay=0.02, rng=rng)
+        spray(x, 'ceramic', 180, 0.04, 1800, 7000, 0.4, rng)
+        for _ in range(38):
+            bounces(x, land(), 'ceramic', rng.uniform(1400, 4800), rng.uniform(0.12, 0.45), rng)
+        for _ in range(4):  # a few big chunks
+            bounces(x, land(), 'ceramic', rng.uniform(600, 1100), rng.uniform(0.4, 0.7), rng)
+    elif kind == 'printer':
+        noise_burst(x, 0, 0.012, 400, 5000, 1.0, rng)
+        thud(x, 140, 50, 0.08, 0.9)
+        spray(x, 'plastic', 160, 0.06, 500, 2500, 0.5, rng)
+        for _ in range(26):
+            bounces(x, land(), 'plastic', rng.uniform(400, 1500), rng.uniform(0.2, 0.6), rng)
+        for _ in range(6):
+            bounces(x, land(), 'metal', rng.uniform(3000, 7000), rng.uniform(0.05, 0.15), rng)
+        t = np.arange(len(x)) / SR44
+        buzz = np.sign(np.sin(2 * np.pi * 120 * t)) * 0.16 * np.exp(-np.clip(t - 0.05, 0, None) / 0.3) * (t > 0.05)
+        x += lfilter(*butter(2, 1200 / (SR44 / 2), 'lowpass'), buzz) * 1.6
+        noise_burst(x, 0.45, 0.15, 2000, 6000, 0.12, rng)  # a sheet of paper
+    elif kind == 'phone':
+        noise_burst(x, 0, 0.003, 3000, 16000, 0.9, rng)
+        thud(x, 420, 180, 0.02, 0.6)
+        modal(x, 0, rng.uniform(800, 1200), 'metal', 0.35, decay=0.05, rng=rng)
+        spray(x, 'glass', 160, 0.03, 4000, 12000, 0.3, rng)
+        for _ in range(24):
+            bounces(x, land(), 'glass', rng.uniform(3500, 8500), rng.uniform(0.06, 0.22), rng)
+        for _ in range(7):
+            bounces(x, land(), 'metal', rng.uniform(2500, 6000), rng.uniform(0.08, 0.2), rng)
+        for _ in range(8):
+            bounces(x, land(), 'plastic', rng.uniform(800, 2000), rng.uniform(0.15, 0.4), rng)
+        t = np.arange(int(0.09 * SR44)) / SR44  # the phone's last little chirp
+        chirp = np.sign(np.sin(2 * np.pi * np.cumsum(1300 * (420 / 1300) ** (t / 0.09)) / SR44)) * (np.sin(2 * np.pi * 40 * t) > 0)
+        s0 = int(0.06 * SR44)
+        x[s0:s0 + len(t)] += 0.08 * chirp
+    else:  # tv
+        thud(x, 95, 38, 0.14, 1.0)
+        noise_burst(x, 0, 0.02, 300, 3000, 0.7, rng)
+        noise_burst(x, 0.002, 0.004, 2500, 16000, 0.9, rng)
+        spray(x, 'glass', 650, 0.08, 2500, 11000, 0.35, rng)
+        spray(x, 'plastic', 120, 0.06, 400, 1800, 0.4, rng)
+        noise_burst(x, 0.04, 0.05, 80, 400, 0.6, rng)  # the electric pop
+        for _ in range(80):
+            bounces(x, land() + 0.05, 'glass', rng.uniform(2200, 8000), rng.uniform(0.08, 0.35), rng)
+        for _ in range(22):
+            bounces(x, land() + 0.05, 'plastic', rng.uniform(350, 1400), rng.uniform(0.2, 0.6), rng)
+        t = np.arange(len(x)) / SR44
+        hum = sum(np.sin(2 * np.pi * 50 * h * t) / h for h in (1, 2, 3, 5)) * 0.12 * np.exp(-t / 0.5) * (t > 0.05)
+        x += hum
+        for _ in range(35):  # sparks
+            noise_burst(x, rng.uniform(0.05, 0.9), 0.002, 3000, 12000, rng.uniform(0.05, 0.2), rng)
+    write44(name, room(x, rng))
+
+
+for i in range(4):
+    smash_sound(f'smash_ceramic{i}', 'ceramic', 100 + i)
+    smash_sound(f'smash_glass{i}', 'glass', 200 + i)
 for i in range(2):
-    smash(20 + i, 'plastic')
-smash(30, 'printer')
+    smash_sound(f'smash_printer{i}', 'printer', 300 + i)
+for i in range(3):
+    smash_sound(f'smash_phone{i}', 'phone', 400 + i)
+    smash_sound(f'smash_tv{i}', 'tv', 500 + i)
 
-for i in range(4):  # one shard landing on the floor
-    np.random.seed(40 + i)
-    n = int(0.3 * 44100)
-    write44('clink' + str(i), ping(n, 0, np.random.uniform(2500, 6000), 0.006, 1) + 0.4 * ping(n, int(0.02 * 44100), np.random.uniform(2500, 6000), 0.004, 1), 0.6)
+# one shard landing on screen, per material
+for mat, lo, hi in [('glass', 3000, 8000), ('ceramic', 1500, 4500), ('plastic', 500, 1600), ('metal', 2500, 6500)]:
+    for i in range(3):
+        rng = np.random.default_rng(600 + i + len(mat) * 10)
+        x = np.zeros(int(0.35 * SR44))
+        bounces(x, 0.0, mat, rng.uniform(lo, hi), 0.8, rng)
+        write44(f'clink_{mat}{i}', x, 0.7)
 
-np.random.seed(50)  # broom sweep with the shard rattle in it
-n = int(0.9 * 44100)
-t = np.arange(n) / 44100
-sw = lfilter(*butter(2, [600 / 22050, 3500 / 22050], 'bandpass'), np.random.uniform(-1, 1, n))
+# a drink hitting the wall: splash plus a few drips
+for i in range(2):
+    rng = np.random.default_rng(700 + i)
+    x = np.zeros(int(0.9 * SR44))
+    noise_burst(x, 0, 0.06, 500, 3000, 0.8, rng)
+    noise_burst(x, 0.01, 0.12, 1500, 6000, 0.3, rng)
+    for _ in range(10):
+        t0 = rng.uniform(0.1, 0.8)
+        n = int(0.04 * SR44)
+        k = np.arange(n) / SR44
+        f = rng.uniform(350, 600) * (2.2 ** (k / 0.04))
+        s0 = int(t0 * SR44)
+        x[s0:s0 + n] += rng.uniform(0.05, 0.15) * np.sin(2 * np.pi * np.cumsum(f) / SR44) * np.exp(-k / 0.012)
+    write44(f'drink{i}', room(x, rng, 0.3, 0.15), 0.8)
+
+rng = np.random.default_rng(50)  # broom sweep with the shard rattle in it
+n = int(0.9 * SR44)
+t = np.arange(n) / SR44
+sw = lfilter(*butter(2, [600 / 22050, 3500 / 22050], 'bandpass'), rng.uniform(-1, 1, n))
 sw = sw / np.max(np.abs(sw)) * np.sin(np.pi * t / 0.9) * (0.75 + 0.25 * np.sin(2 * np.pi * 13 * t))
-for _ in range(40):
-    sw += ping(n, int(np.random.uniform(0.05, 0.8) * 44100), np.random.uniform(2000, 6000), 0.003, 0.25)
+for _ in range(60):
+    modal(sw, rng.uniform(0.05, 0.8), rng.uniform(2000, 7000), 'glass', 0.15, decay=0.01, rng=rng)
 write44('sweep', sw, 0.7)
 
 # ---- typed list of the bundled sounds for the app ----
