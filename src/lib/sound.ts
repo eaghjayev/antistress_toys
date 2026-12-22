@@ -5,7 +5,7 @@ import { prefs } from './store';
 
 export type { SoundName };
 
-type Pool = { list: AudioPlayer[]; rates: number[]; i: number };
+type Pool = { list: AudioPlayer[]; rates: number[]; used: boolean[]; i: number };
 const pools = new Map<SoundName, Pool>();
 let modeSet = false;
 
@@ -19,8 +19,8 @@ function pool(name: SoundName, size = 3): Pool {
   let p = pools.get(name);
   if (!p) {
     ensureMode();
-    p = { list: [], rates: [], i: 0 };
-    for (let k = 0; k < size; k++) { p.list.push(createAudioPlayer(SOUNDS[name])); p.rates.push(1); }
+    p = { list: [], rates: [], used: [], i: 0 };
+    for (let k = 0; k < size; k++) { p.list.push(createAudioPlayer(SOUNDS[name])); p.rates.push(1); p.used.push(false); }
     pools.set(name, p);
   }
   return p;
@@ -41,7 +41,12 @@ export function play(name: SoundName, vol = 1, rate = 1, delay = 0): void {
   try {
     pl.volume = Math.max(0, Math.min(1, vol));
     if (Math.abs(p.rates[k] - rate) > 0.001) { pl.setPlaybackRate(rate); p.rates[k] = rate; }
-    pl.seekTo(0).then(() => pl.play(), () => pl.play());
+    // A player stays paused at the end after playing, so rewind before replaying.
+    // Rewind and play are issued together, as in Expo's docs; waiting for the seek
+    // first can leave a clip silent on iOS.
+    if (p.used[k]) pl.seekTo(0).catch(() => {});
+    p.used[k] = true;
+    pl.play();
   } catch { /* a sound failing must never break a toy */ }
 }
 

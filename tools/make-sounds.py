@@ -12,6 +12,7 @@ import numpy as np
 from scipy.signal import lfilter
 
 SR = 22050
+MIN_LEN = 0.3  # seconds; see save()
 OUT = os.path.join(os.path.dirname(__file__), '..', 'assets', 'sounds')
 rng = np.random.default_rng(7)
 
@@ -94,6 +95,10 @@ def save(name, x, norm=None):
     nz = np.nonzero(np.abs(x) > 1e-3)[0]
     if len(nz):
         x = x[:min(len(x), nz[-1] + int(0.02 * SR))]
+    # iOS players can drop very short clips (tens of milliseconds), so pad every
+    # one-shot sound with trailing silence to at least MIN_LEN seconds.
+    if len(x) < int(MIN_LEN * SR):
+        x = np.concatenate([x, np.zeros(int(MIN_LEN * SR) - len(x))])
     data = (x * 32767).astype('<i2').tobytes()
     with wave.open(os.path.join(OUT, name + '.wav'), 'wb') as w:
         w.setnchannels(1)
