@@ -1,15 +1,17 @@
 // Bubble wrap: an endless roll. Rare golden bubbles burst with sparks. Big or small bubbles.
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, FlatList, StyleSheet, Text, View } from 'react-native';
 import { Note, Screen, Seg, TopBar, styles as ui } from '../components/ui';
 import { haptic } from '../lib/haptics';
-import { pick, play, preload } from '../lib/sound';
+import { pick, play, preload, type SoundName } from '../lib/sound';
 import { get, set } from '../lib/store';
 import { screens } from '../theme';
 
 const T = screens.wrap;
 type Row = { id: number; gold: boolean[]; popped: boolean[]; v: number };
 type St = { popped: number; golden: number; big: boolean };
+const BIG: SoundName[] = ['wrap0', 'wrap1', 'wrap2', 'wrap3', 'wrap4', 'wrap5'];
+const SMALL: SoundName[] = ['wrapS0', 'wrapS1', 'wrapS2', 'wrapS3'];
 
 let nextId = 1;
 const makeRows = (n: number, cols: number): Row[] =>
@@ -32,11 +34,21 @@ function Sparks({ size }: { size: number }) {
   );
 }
 
-const Bubble = memo(function Bubble({ size, gold, popped, onPop }: { size: number; gold: boolean; popped: boolean; onPop: () => void }) {
-  const sc = useRef(new Animated.Value(popped ? 0.8 : 1)).current;
-  useEffect(() => { Animated.spring(sc, { toValue: popped ? 0.8 : 1, useNativeDriver: true, speed: 40, bounciness: 6 }).start(); }, [popped, sc]);
+const Bubble = memo(function Bubble({ size, gold, popped: was, onPop }: { size: number; gold: boolean; popped: boolean; onPop: () => void }) {
+  // Popped state is local so the bubble flattens on the same frame as the tap,
+  // without waiting for the whole list to re-render.
+  const [popped, setPopped] = useState(was);
+  const sc = useRef(new Animated.Value(was ? 0.8 : 1)).current;
+  useEffect(() => { setPopped(was); sc.setValue(was ? 0.8 : 1); }, [was, sc]);
+  const pop = () => {
+    if (popped) return;
+    onPop(); // sound and haptic first
+    setPopped(true);
+    sc.setValue(0.74);
+    Animated.spring(sc, { toValue: 0.8, useNativeDriver: true, speed: 60, bounciness: 10 }).start();
+  };
   return (
-    <View onTouchStart={() => { if (!popped) onPop(); }} style={{ width: size, height: size }}
+    <View onTouchStart={pop} style={{ width: size, height: size }}
       accessible accessibilityRole="button" accessibilityLabel={gold ? 'Golden bubble' : 'Bubble'} accessibilityState={{ selected: popped }}>
       <Animated.View style={[
         s.b, { width: size, height: size, borderRadius: size / 2, transform: [{ scale: sc }] },
@@ -70,17 +82,19 @@ export default function Wrap() {
   const [counts, setCounts] = useState({ popped: st.popped, golden: st.golden });
   const list = useRef<FlatList<Row>>(null);
 
-  useEffect(() => { preload(['snap0', 'snap1', 'snap2', 'gold']); return () => set('wrap', st); }, [st]);
+  useEffect(() => { preload([...BIG, ...SMALL], 4); preload(['gold']); return () => set('wrap', st); }, [st]);
+  const bigRef = useRef(big); bigRef.current = big;
 
   const fresh = (c = cols) => { setRows(makeRows(30, c)); list.current?.scrollToOffset({ offset: 0, animated: false }); };
-  const onPop = (r: Row, c: number) => {
-    r.popped[c] = true; r.v++;
+  const onPop = useCallback((r: Row, c: number) => {
+    play(pick(bigRef.current ? BIG : SMALL));
+    if (r.gold[c]) { play('gold', 0.8); haptic(true); st.golden++; } else haptic();
+    r.popped[c] = true; // remembered for when the row scrolls back into view
     st.popped++;
-    if (r.gold[c]) { st.golden++; play('gold'); haptic(true); } else { play(pick(['snap0', 'snap1', 'snap2'] as const)); haptic(); }
     setCounts({ popped: st.popped, golden: st.golden });
-    setRows(x => [...x]);
     if (st.popped % 10 === 0) set('wrap', st);
-  };
+  }, [st]);
+  const renderRow = useCallback(({ item }: { item: Row }) => <RowView row={item} v={item.v} cols={cols} size={size} onPop={onPop} />, [cols, size, onPop]);
 
   return (
     <Screen bg={T.bg}>
@@ -95,8 +109,8 @@ export default function Wrap() {
       </View>
       <View style={s.sheet} onLayout={e => setW(e.nativeEvent.layout.width)}>
         {size > 0 ? (
-          <FlatList ref={list} data={rows} keyExtractor={r => String(r.id)} extraData={counts}
-            renderItem={({ item }) => <RowView row={item} v={item.v} cols={cols} size={size} onPop={onPop} />}
+          <FlatList ref={list} data={rows} keyExtractor={r => String(r.id)}
+            renderItem={renderRow}
             contentContainerStyle={{ paddingTop: 12, paddingBottom: 40 }}
             onEndReachedThreshold={1.5} onEndReached={() => setRows(x => [...x, ...makeRows(12, cols)])}
             showsVerticalScrollIndicator={false} initialNumToRender={14} windowSize={9} />

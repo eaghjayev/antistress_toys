@@ -5,9 +5,10 @@ import { prefs } from './store';
 
 export type { SoundName };
 
-type Pool = { list: AudioPlayer[]; rates: number[]; used: boolean[]; i: number };
+type Pool = { list: AudioPlayer[]; rates: number[]; ready: boolean[]; stamp: number[]; i: number };
 const pools = new Map<SoundName, Pool>();
 let modeSet = false;
+let stampN = 0;
 
 function ensureMode() {
   if (modeSet) return;
@@ -19,34 +20,47 @@ function pool(name: SoundName, size = 3): Pool {
   let p = pools.get(name);
   if (!p) {
     ensureMode();
-    p = { list: [], rates: [], used: [], i: 0 };
-    for (let k = 0; k < size; k++) { p.list.push(createAudioPlayer(SOUNDS[name])); p.rates.push(1); p.used.push(false); }
+    p = { list: [], rates: [], ready: [], stamp: [], i: 0 };
     pools.set(name, p);
   }
+  // Grow (never shrink) when a toy asks for more voices for fast tapping.
+  while (p.list.length < size) { p.list.push(createAudioPlayer(SOUNDS[name])); p.rates.push(1); p.ready.push(true); p.stamp.push(0); }
   return p;
 }
 
-/** Create the players for these sounds now, so the first play has no delay. */
-export function preload(names: SoundName[]): void {
-  names.forEach(n => pool(n));
+/** Create the players for these sounds now, so the first play has no delay.
+ *  voices: how many copies can play at once (use more for sounds tapped quickly). */
+export function preload(names: SoundName[], voices = 3): void {
+  names.forEach(n => pool(n, voices));
 }
 
-/** Play a one-shot sound. vol 0..1, rate changes speed and pitch, delay in ms. */
+/** Play a one-shot sound. vol 0..1, rate changes speed and pitch, delay in ms.
+ *  Each player is rewound in the background as soon as its sound ends, so a tap only has
+ *  to start playback. Rewinding at tap time is what makes iOS sounds lag behind the finger. */
 export function play(name: SoundName, vol = 1, rate = 1, delay = 0): void {
   if (!prefs().sound) return;
   if (delay > 0) { setTimeout(() => play(name, vol, rate), delay); return; }
-  const p = pool(name);
-  const k = p.i, pl = p.list[k];
-  p.i = (p.i + 1) % p.list.length;
+  const p = pool(name), n = p.list.length;
+  let k = -1;
+  for (let m = 0; m < n; m++) { const j = (p.i + m) % n; if (p.ready[j]) { k = j; break; } }
+  let rewind = false;
+  if (k < 0) { k = p.i; rewind = true; } // every voice busy: reuse the oldest
+  p.i = (k + 1) % n;
+  const pl = p.list[k], stamp = ++stampN;
+  p.ready[k] = false; p.stamp[k] = stamp;
   try {
     pl.volume = Math.max(0, Math.min(1, vol));
     if (Math.abs(p.rates[k] - rate) > 0.001) { pl.setPlaybackRate(rate); p.rates[k] = rate; }
-    // A player stays paused at the end after playing, so rewind before replaying.
-    // Rewind and play are issued together, as in Expo's docs; waiting for the seek
-    // first can leave a clip silent on iOS.
-    if (p.used[k]) pl.seekTo(0).catch(() => {});
-    p.used[k] = true;
+    if (rewind) pl.seekTo(0).catch(() => {});
     pl.play();
+    const ms = ((pl.duration > 0 ? pl.duration : 0.35) / rate) * 1000 + 40;
+    setTimeout(() => {
+      if (p.stamp[k] !== stamp) return;
+      try {
+        pl.pause();
+        pl.seekTo(0).then(() => { if (p.stamp[k] === stamp) p.ready[k] = true; }, () => { if (p.stamp[k] === stamp) p.ready[k] = true; });
+      } catch { p.ready[k] = true; }
+    }, ms);
   } catch { /* a sound failing must never break a toy */ }
 }
 
