@@ -4,18 +4,27 @@
 // ceramic into thick chunks, electronics into screen glass, boards and sparks. Drinks splash and
 // run down the wall. Shards bounce, rattle and pile up on the floor until you sweep.
 import { Skia, useFont, type SkPath, type SkPicture } from '@shopify/react-native-skia';
+import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Ellipse, Path, Rect } from 'react-native-svg';
 import { Stage, type Touch } from '../components/Stage';
 import { Note, Screen, TopBar, styles as ui } from '../components/ui';
-import { clamp, ellipse, fill, linear, path, radial, rotate, roundRect, shaded, stroke, text, type SkCanvas } from '../lib/draw';
+import { clamp, ellipse, fill, linear, path, radial, rotate, roundRect, shaded, stroke, text, wrapText, type SkCanvas } from '../lib/draw';
 import { haptic } from '../lib/haptics';
 import { pick, play, preload, type SoundName } from '../lib/sound';
-import { get, set } from '../lib/store';
+import { get, prefs, set } from '../lib/store';
 import { font, ink, muted, shadow } from '../theme';
+import { Icon } from '../components/icons';
+import { BOSSES } from '../boss/art';
+import { Person } from '../smash/person';
 
 const NUNITO = require('../../assets/fonts/Nunito_900Black.ttf');
+const NUNITO_B = require('../../assets/fonts/Nunito_800ExtraBold.ttf');
+const OUCH = ['Ow!', 'Hey!', 'Per my last email…', 'Let’s take this offline!', 'Not the suit!', 'I’ll circle back!', 'Who approved this?!', 'Noted!', 'That’s going in your review!', 'OK, OK, leave early!'];
+const IDLE = ['Got a minute?', 'Quick sync?', 'Can you stay late?', 'Missed a spot.', 'Is that a printer?', 'Let’s circle back on that.'];
+const UP = ['I’m fine. Totally fine.', 'Where was I?', 'That was… unexpected.', 'Let’s regroup.'];
+const DOWN = ['TIMBER!', 'K.O.!', 'DOWN!'];
 const BG = '#EFE7DD';
 const BRICKS = ['#C46A4E', '#B85F45', '#CC7558', '#B05A40', '#C2684B'];
 
@@ -25,19 +34,19 @@ type Group = { n: number; shape: Shape; mat: Mat; colors: string[]; size: [numbe
 type Kind = 'plate' | 'glass' | 'mug' | 'vase' | 'bottle' | 'phone' | 'tv' | 'printer';
 type Item = {
   id: Kind; name: string; groups: Group[]; sounds: SoundName[]; word: string[];
-  scale: number; dur: number; shake: number; ext: [number, number]; liquid?: string; scuff: string; sparks?: number; smoke?: boolean;
+  scale: number; dur: number; shake: number; ext: [number, number]; liquid?: string; scuff: string; sparks?: number; smoke?: boolean; mass?: number;
 };
 
 const CER = ['smash_ceramic0', 'smash_ceramic1', 'smash_ceramic2', 'smash_ceramic3'] as SoundName[];
 const GLS = ['smash_glass0', 'smash_glass1', 'smash_glass2', 'smash_glass3'] as SoundName[];
 const ITEMS: Item[] = [
   { id: 'plate', name: 'Plate', groups: [{ n: 26, shape: 'chunk', mat: 'ceramic', colors: ['#FFFFFF', '#F4F1EA', '#F4F1EA'], size: [7, 17] }, { n: 6, shape: 'chunk', mat: 'ceramic', colors: ['#2E5E9E'], size: [5, 10] }], sounds: CER, word: ['SMASH!', 'CRASH!'], scale: 1, dur: 0.32, shake: 10, ext: [26, 26], scuff: '#F4F1EA' },
-  { id: 'glass', name: 'Glass', groups: [{ n: 44, shape: 'sliver', mat: 'glass', colors: ['#D8F0FF', '#BFE3FA', '#E9F7FF'], size: [6, 16], alpha: 0.55 }], sounds: GLS, word: ['SHATTER!', 'TINKLE!'], scale: 1, dur: 0.3, shake: 8, ext: [16, 26], liquid: '#8EC5F5', scuff: '#FFFFFF' },
-  { id: 'mug', name: 'Mug', groups: [{ n: 22, shape: 'chunk', mat: 'ceramic', colors: ['#E0503C', '#C93D2A'], size: [7, 16] }, { n: 8, shape: 'chunk', mat: 'ceramic', colors: ['#FFF4E8'], size: [5, 10] }], sounds: CER, word: ['CRACK!', 'SMASH!'], scale: 1, dur: 0.32, shake: 10, ext: [20, 24], liquid: '#6B3A20', scuff: '#F4F1EA' },
-  { id: 'vase', name: 'Vase', groups: [{ n: 30, shape: 'chunk', mat: 'ceramic', colors: ['#2FA39A', '#228078', '#45BDB2'], size: [6, 16] }, { n: 6, shape: 'chunk', mat: 'ceramic', colors: ['#E8B21C'], size: [4, 8] }], sounds: CER, word: ['KER-SMASH!', 'CRASH!'], scale: 1, dur: 0.34, shake: 11, ext: [22, 28], scuff: '#F4F1EA' },
-  { id: 'bottle', name: 'Bottle', groups: [{ n: 38, shape: 'sliver', mat: 'glass', colors: ['#3E9E4F', '#2E7E3D', '#5DBB6C'], size: [6, 16], alpha: 0.75 }, { n: 4, shape: 'sheet', mat: 'none', colors: ['#F6E7C8'], size: [10, 10] }], sounds: GLS, word: ['SHATTER!', 'CRASH!'], scale: 1, dur: 0.32, shake: 9, ext: [14, 30], liquid: '#D99A2B', scuff: '#FFFFFF' },
+  { id: 'glass', name: 'Glass', mass: 0.8, groups: [{ n: 44, shape: 'sliver', mat: 'glass', colors: ['#D8F0FF', '#BFE3FA', '#E9F7FF'], size: [6, 16], alpha: 0.55 }], sounds: GLS, word: ['SHATTER!', 'TINKLE!'], scale: 1, dur: 0.3, shake: 8, ext: [16, 26], liquid: '#8EC5F5', scuff: '#FFFFFF' },
+  { id: 'mug', name: 'Mug', mass: 1.1, groups: [{ n: 22, shape: 'chunk', mat: 'ceramic', colors: ['#E0503C', '#C93D2A'], size: [7, 16] }, { n: 8, shape: 'chunk', mat: 'ceramic', colors: ['#FFF4E8'], size: [5, 10] }], sounds: CER, word: ['CRACK!', 'SMASH!'], scale: 1, dur: 0.32, shake: 10, ext: [20, 24], liquid: '#6B3A20', scuff: '#F4F1EA' },
+  { id: 'vase', name: 'Vase', mass: 1.3, groups: [{ n: 30, shape: 'chunk', mat: 'ceramic', colors: ['#2FA39A', '#228078', '#45BDB2'], size: [6, 16] }, { n: 6, shape: 'chunk', mat: 'ceramic', colors: ['#E8B21C'], size: [4, 8] }], sounds: CER, word: ['KER-SMASH!', 'CRASH!'], scale: 1, dur: 0.34, shake: 11, ext: [22, 28], scuff: '#F4F1EA' },
+  { id: 'bottle', name: 'Bottle', mass: 1.2, groups: [{ n: 38, shape: 'sliver', mat: 'glass', colors: ['#3E9E4F', '#2E7E3D', '#5DBB6C'], size: [6, 16], alpha: 0.75 }, { n: 4, shape: 'sheet', mat: 'none', colors: ['#F6E7C8'], size: [10, 10] }], sounds: GLS, word: ['SHATTER!', 'CRASH!'], scale: 1, dur: 0.32, shake: 9, ext: [14, 30], liquid: '#D99A2B', scuff: '#FFFFFF' },
   {
-    id: 'phone', name: 'Phone', scale: 0.9, dur: 0.3, shake: 9, ext: [16, 30], scuff: '#2A2A30', sparks: 10,
+    id: 'phone', name: 'Phone', mass: 0.9, scale: 0.9, dur: 0.3, shake: 9, ext: [16, 30], scuff: '#2A2A30', sparks: 10,
     groups: [
       { n: 26, shape: 'sliver', mat: 'glass', colors: ['#15171C', '#22252D'], size: [5, 13], alpha: 0.95 },
       { n: 8, shape: 'sliver', mat: 'glass', colors: ['#4F7BFF', '#8A6CFF'], size: [5, 11], glow: true },
@@ -48,7 +57,7 @@ const ITEMS: Item[] = [
     sounds: ['smash_phone0', 'smash_phone1', 'smash_phone2'], word: ['CRACKED SCREEN!', 'NO SERVICE!', 'SMASH!']
   },
   {
-    id: 'tv', name: 'TV', scale: 1.1, dur: 0.46, shake: 22, ext: [44, 26], scuff: '#1E1E24', sparks: 34, smoke: true,
+    id: 'tv', name: 'TV', mass: 3, scale: 1.1, dur: 0.46, shake: 22, ext: [44, 26], scuff: '#1E1E24', sparks: 34, smoke: true,
     groups: [
       { n: 46, shape: 'sliver', mat: 'glass', colors: ['#101218', '#1C2029'], size: [7, 20], alpha: 0.95 },
       { n: 14, shape: 'sliver', mat: 'glass', colors: ['#2A4E8A', '#5B8FD8', '#E74C3C', '#F1C40F', '#2ECC71'], size: [6, 14], glow: true },
@@ -59,7 +68,7 @@ const ITEMS: Item[] = [
     sounds: ['smash_tv0', 'smash_tv1', 'smash_tv2'], word: ['NO SIGNAL!', 'KABOOM!', 'CHANNEL OFF!']
   },
   {
-    id: 'printer', name: 'Printer', scale: 1, dur: 0.42, shake: 18, ext: [32, 20], scuff: '#2A2A30', sparks: 22,
+    id: 'printer', name: 'Printer', mass: 3, scale: 1, dur: 0.42, shake: 18, ext: [32, 20], scuff: '#2A2A30', sparks: 22,
     groups: [{ n: 24, shape: 'chunk', mat: 'plastic', colors: ['#C9CDD6', '#9AA1AE', '#B4BAC5'], size: [8, 20] }, { n: 6, shape: 'chunk', mat: 'metal', colors: ['#3A3F4E', '#7A808C'], size: [4, 8] }, { n: 4, shape: 'sheet', mat: 'none', colors: ['#FFFFFF'], size: [14, 14] }, { n: 1, shape: 'board', mat: 'plastic', colors: ['#2E7D4F'], size: [16, 16] }],
     sounds: ['smash_printer0', 'smash_printer1'], word: ['CRUNCH!', 'PC LOAD LETTER?!', 'PAPER JAM!']
   }
@@ -71,7 +80,7 @@ const CLINK: Record<Exclude<Mat, 'none'>, SoundName[]> = {
 };
 
 type Shard = { shape: Shape; path: SkPath | null; col: string; edge: string; a: number; mat: Mat; glow: boolean; x: number; y: number; z: number; vx: number; vy: number; vz: number; r: number; vr: number; rest: boolean; w: number; h: number };
-type Fly = { item: Item; t: number; dur: number; x0: number; y0: number; tx: number; ty: number; spin: number; hold: number };
+type Fly = { item: Item; t: number; dur: number; x0: number; y0: number; tx: number; ty: number; spin: number; hold: number; atPerson: boolean; checked: boolean; hitPerson: null | { x: number; y: number }; k0: number; ax: number; ay: number };
 type Seg = [number, number, number, number, number];
 type Drip = { x: number; w: number; len: number; max: number; v: number };
 type Decal = { x: number; y: number; s: number; scuff: string; segs: Seg[]; born: number; liquid?: { col: string; blobs: [number, number, number][]; drips: Drip[] }; baked: boolean };
@@ -174,13 +183,30 @@ export default function Smash() {
   const g = useRef({
     W: 0, H: 0, base: 0, flies: [] as Fly[], moving: [] as Shard[], resting: [] as Shard[], decals: [] as Decal[], puddles: [] as Puddle[],
     parts: [] as any[], texts: [] as any[], shake: 0, comboN: 0, lastHit: -9, clock: 0,
-    staticPic: null as SkPicture | null, dirty: true, dirtyAt: 0, sweep: -1, ptr: new Map<number, { x: number; y: number }>(), clinkAt: 0
+    staticPic: null as SkPicture | null, dirty: true, dirtyAt: 0, sweep: -1, ptr: new Map<number, { x: number; y: number }>(), clinkAt: 0,
+    person: null as Person | null, speech: null as null | { text: string; t: number; dur: number }, syl: 0, idleT: 6, lastPersonHit: -9
   }).current;
+  const say = useFont(NUNITO_B, 15);
+  const [target, setTarget] = useState<string>(get('smash-target', 'deadline'));
+  const targetBoss = BOSSES.find(b => b.id === target) ?? null;
+  // swap the person when the target changes
+  if ((g.person?.boss.id ?? 'none') !== (targetBoss?.id ?? 'none')) { g.person = targetBoss ? new Person(targetBoss) : null; g.speech = null; }
+  useEffect(() => () => { Speech.stop().catch(() => {}); }, []);
+
+  function speak(textStr: string) {
+    const P = g.person; if (!P) return;
+    g.speech = { text: textStr, t: 0, dur: Math.max(1.5, textStr.length * 0.075) };
+    if (prefs().sound) { Speech.stop().catch(() => {}); Speech.speak(textStr, { pitch: P.boss.voice, rate: 1.05, volume: 0.9 }); }
+  }
+  function cycleTarget() {
+    const ids = [...BOSSES.map(b => b.id), 'none'], next = ids[(ids.indexOf(target) + 1) % ids.length];
+    setTarget(next); set('smash-target', next); play('click', 0.6); haptic(); Speech.stop().catch(() => {});
+  }
 
   useEffect(() => {
     preload([...CER, ...GLS, 'smash_phone0', 'smash_phone1', 'smash_phone2', 'smash_tv0', 'smash_tv1', 'smash_tv2', 'smash_printer0', 'smash_printer1', 'swish'], 3);
     preload(Object.values(CLINK).flat(), 3);
-    preload(['sweep', 'arp_fast', 'drink0', 'drink1']);
+    preload(['sweep', 'arp_fast', 'drink0', 'drink1', 'oof', 'bonk', 'thud']);
     return () => set('smash', stats);
   }, [stats]);
 
@@ -287,13 +313,53 @@ export default function Smash() {
     if (stats.total % 5 === 0) set('smash', stats);
   }
 
+  function shatterOnPerson(f: Fly, x: number, y: number) {
+    const it = f.item, P = g.person!, mass = it.mass ?? 1;
+    const dx = x - f.x0, dir = Math.abs(dx) > 20 ? Math.sign(dx) : (Math.random() < 0.5 ? -1 : 1);
+    const res = P.hit(x, y, mass, dir);
+    play(pick(it.sounds), 0.75); play(res.part === 'head' ? 'bonk' : 'oof', 0.9);
+    haptic(true); if (mass >= 2.5) setTimeout(() => haptic(true), 90);
+    g.shake = Math.max(g.shake, it.shake * 0.6);
+    for (const gr of it.groups) for (let i = 0; i < Math.ceil(gr.n * 0.7); i++) {
+      const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 240, r = gr.size[0] + Math.random() * (gr.size[1] - gr.size[0]), col = pick(gr.colors), sheet = gr.shape === 'sheet';
+      g.moving.push({
+        shape: gr.shape, path: gr.shape === 'sliver' ? sliverPath(r) : gr.shape === 'chunk' ? chunkPath(r) : null, col, edge: darker(col), a: gr.alpha ?? 1, mat: gr.mat, glow: !!gr.glow,
+        x: x + (Math.random() - 0.5) * 20, y: y + (Math.random() - 0.5) * 20, z: P.z, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - (sheet ? 200 : 120), vz: 0.1 + Math.random() * 0.5,
+        r: Math.random() * 6.28, vr: (Math.random() - 0.5) * (sheet ? 4 : 18), rest: false, w: r * 1.6, h: r * 1.1
+      });
+    }
+    if (it.liquid) { play(pick(['drink0', 'drink1'] as const), 0.7); for (let i = 0; i < 30; i++) { const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 220; g.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60, z: P.z, vz: 0.1 + Math.random() * 0.4, t: 0, life: 3, r: 1.5 + Math.random() * 3, kind: 'drop', col: it.liquid }); } }
+    const sparks = it.sparks ?? 0;
+    for (let i = 0; i < sparks; i++) { const a = Math.random() * 6.28, sp = 200 + Math.random() * 300; g.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, t: 0, life: 0.3 + Math.random() * 0.35, r: 2, kind: 'spark' }); }
+    g.parts.push({ x, y, t: 0, life: 0.12, r: 50, kind: 'flash' });
+    g.comboN = g.clock - g.lastHit < 1.2 ? g.comboN + 1 : 1; g.lastHit = g.clock; g.lastPersonHit = g.clock;
+    const word = g.comboN >= 2 ? COMBO[Math.min(g.comboN, COMBO.length - 1)] : res.part === 'head' ? pick(['BONK!', 'HEADSHOT!', 'BOINK!']) : pick(['OOF!', 'WHAM!', 'POW!']);
+    const half = big ? big.getTextWidth(word) * 0.62 + 16 : 90;
+    g.texts.push({ s: word, x: half * 2 > g.W ? g.W / 2 : clamp(x, half, g.W - half), y: y - 50, t: 0, col: g.comboN >= 2 ? '#FFD23F' : '#FFFFFF', rot: (Math.random() - 0.5) * 0.3 });
+    if (!res.knockedDown && Math.random() < 0.6 && (!g.speech || g.speech.t > 0.8)) speak(pick(OUCH));
+    if (g.comboN >= 3) play('arp_fast', 0.5);
+    stats.total++; if (g.comboN > stats.bestCombo) stats.bestCombo = g.comboN;
+    setHud({ total: stats.total, combo: g.comboN });
+    if (stats.total % 5 === 0) set('smash', stats);
+  }
+
+  const PERSON_K = 0.8; // how far along the throw the person stands (he is in front of the wall)
+  const ARC = 70;
   function throwAt(x0: number, tx: number, ty: number) {
-    const it = ITEMS.find(i => i.id === itemRef.current)!;
-    g.flies.push({ item: it, t: 0, dur: it.dur, x0, y0: g.H + 70, tx: clamp(tx, 40, g.W - 40), ty: clamp(ty, g.H * 0.1, g.base - 40), spin: (Math.random() < 0.5 ? -1 : 1) * (it.shake > 15 ? 0.25 + Math.random() * 0.3 : 7 + Math.random() * 5), hold: 0 }); // heavy things barely turn
+    const it = ITEMS.find(i => i.id === itemRef.current)!, y0 = g.H + 70;
+    const spin = (Math.random() < 0.5 ? -1 : 1) * (it.shake > 15 ? 0.25 + Math.random() * 0.3 : 7 + Math.random() * 5); // heavy things barely turn
+    const onHim = !!g.person && !!g.person.hitTest(tx, ty);
+    if (onHim) {
+      // aim so the throw passes through the tapped point at the person's depth
+      const ex = x0 + (tx - x0) / PERSON_K, ey = y0 + (ty + Math.sin(PERSON_K * Math.PI) * ARC - y0) / PERSON_K;
+      g.flies.push({ item: it, t: 0, dur: it.dur, x0, y0, tx: ex, ty: ey, spin, hold: 0, atPerson: true, checked: false, hitPerson: null, k0: 0, ax: tx, ay: ty });
+    } else {
+      g.flies.push({ item: it, t: 0, dur: it.dur, x0, y0, tx: clamp(tx, 40, g.W - 40), ty: clamp(ty, g.H * 0.1, g.base - 40), spin, hold: 0, atPerson: false, checked: false, hitPerson: null, k0: 0, ax: tx, ay: ty });
+    }
     play('swish', 0.6); haptic();
   }
 
-  function onDown(ts: Touch[]) { for (const t of ts) g.ptr.set(t.id, { x: t.x, y: t.y }); }
+  function onDown(ts: Touch[]) { for (const t of ts) { g.ptr.set(t.id, { x: t.x, y: t.y }); g.person?.lookAt(t.x, t.y); } }
   function onUp(ts: Touch[]) {
     for (const t of ts) {
       const P = g.ptr.get(t.id); if (!P) continue; g.ptr.delete(t.id);
@@ -328,6 +394,21 @@ export default function Smash() {
     c.save();
     if (g.shake > 0.3) c.translate((Math.random() - 0.5) * g.shake, (Math.random() - 0.5) * g.shake);
     if (g.staticPic) c.drawPicture(g.staticPic);
+    const P = g.person;
+    if (P) {
+      P.layout(W, floorY(P.z), Math.min((floorY(P.z) - H * 0.06) * 0.92, W * 0.75));
+      P.step(dt);
+      for (const ev of P.events.splice(0)) {
+        if (ev === 'down') { const w = pick(DOWN); g.texts.push({ s: w, x: clamp(P.x[3], 90, W - 90), y: P.y[0] - 40, t: 0, col: '#FFD23F', rot: (Math.random() - 0.5) * 0.3 }); setTimeout(() => speak(pick(['Whoa!', 'Ugh…', 'My back!'])), 300); }
+        if (ev === 'thud') { play('thud', 1); g.shake = Math.max(g.shake, 9); haptic(true); for (let i = 0; i < 10; i++) { const a = Math.PI + Math.random() * Math.PI; g.parts.push({ x: P.x[2] + (Math.random() - 0.5) * 60, y: P.floor, vx: Math.cos(a) * 80, vy: Math.sin(a) * 40, t: 0, life: 0.9, r: 10 + Math.random() * 12, kind: 'dust', col: '#D9CFC4' }); } }
+        if (ev === 'getup') setTimeout(() => speak(pick(UP)), 1500);
+      }
+      if (g.speech) { g.speech.t += dt; if (g.speech.t > g.speech.dur) g.speech = null; }
+      g.syl = Math.max(0, g.syl - dt * 6); if (g.speech && Math.random() < dt * 9) g.syl = Math.max(g.syl, 0.6 + Math.random() * 0.4);
+      g.idleT -= dt;
+      if (g.idleT < 0) { g.idleT = 9 + Math.random() * 6; if (P.standing && g.clock - g.lastPersonHit > 5 && !g.speech) speak(pick(IDLE)); }
+      P.draw(c, g.speech ? 0.12 + 0.6 * g.syl : 0);
+    }
     for (const d of g.decals) if (!d.baked) drawDecal(c, d);
     // glass glinting on the floor
     if (g.resting.length) for (let k = 0; k < 3; k++) {
@@ -371,9 +452,25 @@ export default function Smash() {
     if (g.resting.length > 500) { g.resting.splice(0, g.resting.length - 500); g.dirty = true; }
     // things in flight, with a split-second squash against the wall before they burst
     for (const f of g.flies) {
-      f.t += dt; const k = Math.min(1, f.t / f.dur), sc = (1.25 - 0.7 * k) * f.item.scale;
+      f.t += dt; const k = Math.min(1, f.k0 + (1 - f.k0) * f.t / f.dur), sc = (1.25 - 0.7 * k) * f.item.scale, u = (k - f.k0) / (1 - f.k0);
+      const P = g.person;
+      if (f.hitPerson) {
+        // squash against him for a split second, then burst
+        f.hold += dt;
+        c.save(); c.translate(f.hitPerson.x, f.hitPerson.y); rotate(c, f.spin); c.scale(sc * 1.16, sc * 0.84); drawItem(c, f.item.id); c.restore();
+        if (f.hold >= 0.04) { shatterOnPerson(f, f.hitPerson.x, f.hitPerson.y); f.hold = 1; }
+        continue;
+      }
       if (k < 1) {
-        const x = f.x0 + (f.tx - f.x0) * k, y = f.y0 + (f.ty - f.y0) * k - Math.sin(k * Math.PI) * 70;
+        const x = f.x0 + (f.tx - f.x0) * u, y = f.y0 + (f.ty - f.y0) * u - (f.k0 ? 0 : Math.sin(k * Math.PI) * ARC);
+        if (P && f.atPerson && k > 0.3) P.incoming(x, y);
+        if (P && !f.checked && k >= PERSON_K) {
+          f.checked = true;
+          if (P.hitTest(x, y)) { f.hitPerson = { x, y }; continue; }
+          if (f.atPerson) { // he moved or blocked: it flies on and hits the wall behind him
+            Object.assign(f, { atPerson: false, k0: k, x0: x, y0: y, tx: clamp(f.ax, 40, g.W - 40), ty: clamp(f.ay, g.H * 0.1, g.base - 40), t: 0, dur: f.item.dur * 0.25 });
+          }
+        }
         c.save(); c.translate(x, y); rotate(c, f.spin * k); c.scale(sc, sc); drawItem(c, f.item.id); c.restore();
       } else {
         f.hold += dt;
@@ -406,6 +503,14 @@ export default function Smash() {
       c.restore();
     }
     g.texts = g.texts.filter(tx => tx.t < 0.9);
+    if (P && g.speech && say) {
+      const lines = wrapText(say, g.speech.text, 170), bw = Math.max(...lines.map(l => say.getTextWidth(l))) + 28, bh = lines.length * 20 + 18;
+      const a = clamp(Math.min(g.speech.t * 6, (g.speech.dur - g.speech.t) * 4), 0, 1), hx = P.x[0], hy = P.y[0] - P.Hp * 0.14;
+      const right = hx + bw + 20 < W, bx = clamp(right ? hx + 18 : hx - bw - 18, 8, W - bw - 8), by = Math.max(8, hy - bh);
+      roundRect(c, bx, by, bw, bh, 16, fill('#FFFFFF', a * 0.96));
+      const tl = path(); const tx0 = right ? bx + 14 : bx + bw - 14; tl.moveTo(tx0 - 8, by + bh - 2); tl.lineTo(right ? hx + 4 : hx - 4, hy + 6); tl.lineTo(tx0 + 8, by + bh - 2); tl.close(); c.drawPath(tl.build(), fill('#FFFFFF', a * 0.96));
+      lines.forEach((l, i) => text(c, l, bx + 14, by + 24 + i * 20, say, fill('#1E2233', a)));
+    }
     c.restore();
   }
 
@@ -418,6 +523,10 @@ export default function Smash() {
       </View>
       <View style={{ flex: 1, marginTop: 8 }}>
         <Stage draw={draw} onDown={onDown} onUp={onUp} testID="smash-stage" />
+        <Pressable accessibilityRole="button" accessibilityLabel="Change target" onPress={cycleTarget} style={[s.target, shadow]}>
+          <Icon name="people" size={15} color={ink} />
+          <Text style={s.targetT}>{targetBoss ? targetBoss.name : 'Wall only'}</Text>
+        </Pressable>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.bar}>
         {ITEMS.map(it => (
@@ -429,13 +538,15 @@ export default function Smash() {
           </Pressable>
         ))}
       </ScrollView>
-      <Note style={{ paddingHorizontal: 16, paddingTop: 8 }} color="#7A5A44">Tap the wall to throw · flick up to aim · use several fingers</Note>
+      <Note style={{ paddingHorizontal: 16, paddingTop: 8 }} color="#7A5A44">Tap him or the wall to throw · flick up to aim · use several fingers</Note>
     </Screen>
   );
 }
 
 const s = StyleSheet.create({
   hud: { alignItems: 'center', paddingTop: 4 },
+  target: { position: 'absolute', left: 10, top: 8, flexDirection: 'row', alignItems: 'center', gap: 6, height: 32, paddingHorizontal: 12, borderRadius: 16, backgroundColor: 'rgba(255,255,255,.92)' },
+  targetT: { fontFamily: font.heavy, fontSize: 13, color: ink },
   bar: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 4 },
   btn: { width: 64, height: 66, borderRadius: 18, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', gap: 3 },
   btnT: { fontFamily: font.heavy, fontSize: 11, color: muted }
